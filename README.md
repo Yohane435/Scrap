@@ -1,36 +1,30 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Scrap
 
-## Getting Started
+Scrap permet de modifier des documents à partir d’images, de PDF et de fichiers DOCX. Ajoutez plusieurs fichiers ou numérisez plusieurs pages avec l’appareil photo, modifiez le texte extrait sur des feuilles A4, puis exportez le document complet.
 
-First, run the development server:
+## Lancer Scrap en local
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Fonctionnement de la reconnaissance de texte (OCR)
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- Tesseract.js reconnaît le français et l’anglais dans le navigateur à partir des images et des PDF.
+- PDF.js convertit chaque page PDF en image avant la reconnaissance du texte.
+- Les fichiers DOCX sont lus dans le navigateur avec Mammoth : leur texte est importé directement, sans OCR.
+- Les fichiers importés ne sont ni téléversés ni envoyés à un service de traitement.
+- Lors de la première utilisation, Tesseract.js télécharge depuis jsDelivr son module de reconnaissance exécuté en arrière-plan, son moteur WebAssembly et les données linguistiques. Ce sont des ressources nécessaires à l’exécution, et non une API d’OCR. Une connexion Internet est requise pour les charger.
+- La taille de chaque fichier sélectionné est limitée à 20 Mio.
+- Les images, PDF et DOCX sont acceptés. La lecture des images dépend du navigateur et du format utilisé.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Modification et export
 
-## Learn More
+Après le traitement, Scrap ouvre une page d’édition distincte. Chaque image importée et chaque page PDF devient une feuille A4 modifiable. Chaque DOCX fournit une feuille contenant le texte extrait, sans conserver sa mise en forme d’origine. L’éditeur permet de modifier les styles de paragraphe, de mettre le texte en gras, en italique, de le souligner ou de le barrer, de le surligner, de régler l’alignement et d’ajouter des listes et des tableaux. Il permet aussi de modifier les lignes et les colonnes des tableaux. Les fonctions d’annulation et de rétablissement, la navigation entre les feuilles et le décompte des mots et des caractères sont disponibles pendant l’édition.
 
-To learn more about Next.js, take a look at the following resources:
+Cliquez sur **Copier** pour copier le document et afficher une confirmation, ou choisissez **Télécharger**, puis le format TXT, PDF ou DOCX. Les formats PDF et DOCX conservent les mises en forme prises en charge et les sauts de page. La copie inclut la mise en forme enrichie si le navigateur le permet. Le format TXT contient du texte brut et ne conserve pas la mise en forme visuelle.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+L’OCR extrait le texte et les sauts de ligne, mais ne reconstitue pas la mise en page complète du document d’origine. Vérifiez le résultat et ajoutez au besoin la mise en forme souhaitée dans l’éditeur avant l’export.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Pour vérifier les modifications, exécutez `npm run lint` et `npm run build`.

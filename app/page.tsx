@@ -1,69 +1,662 @@
-import Image from "next/image";
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
+import BrandLink from "./brand";
+import { useDocumentStore } from "./document-store";
+import type { OcrPage } from "./document-store";
+
+type OcrWorker = Awaited<ReturnType<typeof import("tesseract.js").createWorker>>;
+const MAX_FILE_SIZE = 20 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 2800;
+const DOCX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+class ImageReadError extends Error {}
+class DocxReadError extends Error {}
+
+function isPdfFile(file: File) {
+  return (
+    file.type === "application/pdf" ||
+    file.name.toLowerCase().endsWith(".pdf")
+  );
+}
+
+function isDocxFile(file: File) {
+  return (
+    file.type === DOCX_MIME_TYPE ||
+    file.name.toLowerCase().endsWith(".docx")
+  );
+}
+
+async function imageToCanvas(file: File) {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new ImageReadError();
+  }
+
+  try {
+    const scale = Math.min(
+      1,
+      MAX_IMAGE_DIMENSION / Math.max(bitmap.width, bitmap.height),
+    );
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bitmap.width * scale);
+    canvas.height = Math.round(bitmap.height * scale);
+    const context = canvas.getContext("2d");
+    if (!context) throw new ImageReadError();
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  } finally {
+    bitmap.close();
+  }
+}
+
+function UploadIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+      <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5" />
+      <path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4" />
+    </svg>
+  );
+}
+
+function CameraIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+      <path d="M4 7h3l1.5-2h7L17 7h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z" />
+      <circle cx="12" cy="13" r="3.5" />
+    </svg>
+  );
+}
 
 export default function Home() {
+  const router = useRouter();
+  const { pages, appendPages, setNotice } = useDocumentStore();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const [cameraCapturedCount, setCameraCapturedCount] = useState(0);
+  const cameraRequest = useRef(0);
+  const [fileError, setFileError] = useState("");
+  const [ocrError, setOcrError] = useState("");
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [processingStatus, setProcessingStatus] = useState("");
+  const [progress, setProgress] = useState(0);
+
+  useEffect(() => {
+    if (videoRef.current && cameraStream) {
+      videoRef.current.srcObject = cameraStream;
+    }
+
+    return () => {
+      cameraStream?.getTracks().forEach((track) => track.stop());
+    };
+  }, [cameraStream]);
+
+  function selectFiles(files: FileList | File[] | null) {
+    if (!files?.length) return;
+    if (isProcessing) {
+      setFileError("Attendez la fin de la numérisation pour ajouter des fichiers.");
+      return;
+    }
+    const accepted: File[] = [];
+    const rejected: string[] = [];
+
+    for (const file of Array.from(files)) {
+      const isImage =
+        file.type.startsWith("image/") ||
+        /\.(jpe?g|png|webp|gif|bmp|tiff?|avif|heic|heif|svg)$/i.test(file.name);
+      if (!isPdfFile(file) && !isDocxFile(file) && !isImage) {
+        rejected.push(`${file.name} : format non pris en charge.`);
+        continue;
+      }
+      if (file.size > MAX_FILE_SIZE) {
+        rejected.push(`${file.name} : dépasse la limite de 20 Mo.`);
+        continue;
+      }
+      accepted.push(file);
+    }
+
+    if (accepted.length > 0) {
+      setSelectedFiles((current) => {
+        const keys = new Set(
+          current.map((file) => `${file.name}:${file.size}:${file.lastModified}`),
+        );
+        return [
+          ...current,
+          ...accepted.filter((file) => {
+            const key = `${file.name}:${file.size}:${file.lastModified}`;
+            if (keys.has(key)) return false;
+            keys.add(key);
+            return true;
+          }),
+        ];
+      });
+    }
+
+    setFileError(rejected.join(" "));
+    setOcrError("");
+    setProcessingStatus("");
+    setProgress(0);
+  }
+
+  async function openCamera() {
+    const requestId = ++cameraRequest.current;
+    setCameraOpen(true);
+    setCameraError("");
+    setCameraCapturedCount(0);
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError("L’accès à l’appareil photo n’est pas disponible dans ce navigateur.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: "environment" } },
+      });
+      if (requestId !== cameraRequest.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      setCameraStream(stream);
+    } catch (error) {
+      if (requestId !== cameraRequest.current) return;
+      const name = error instanceof DOMException ? error.name : "";
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        setCameraError("Autorisez l’accès à l’appareil photo dans les réglages du navigateur.");
+      } else if (name === "NotFoundError") {
+        setCameraError("Aucun appareil photo n’a été détecté.");
+      } else if (name === "NotReadableError") {
+        setCameraError("L’appareil photo est déjà utilisé par une autre application.");
+      } else {
+        setCameraError("Impossible d’ouvrir l’appareil photo. Vérifiez ses réglages et réessayez.");
+      }
+    }
+  }
+
+  function closeCamera() {
+    cameraRequest.current += 1;
+    setCameraStream(null);
+    setCameraOpen(false);
+    setCameraError("");
+    setCameraCapturedCount(0);
+  }
+
+  function capturePhoto() {
+    const video = videoRef.current;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) {
+      setCameraError("L’image n’est pas encore prête. Patientez un instant puis réessayez.");
+      return;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      setCameraError("La photo n’a pas pu être préparée. Réessayez.");
+      return;
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const requestId = cameraRequest.current;
+
+    canvas.toBlob((blob) => {
+      if (requestId !== cameraRequest.current) return;
+      if (!blob) {
+        setCameraError("La photo n’a pas pu être créée. Réessayez.");
+        return;
+      }
+      if (blob.size > MAX_FILE_SIZE) {
+        setCameraError("La photo dépasse 20 Mo. Réduisez la résolution et réessayez.");
+        return;
+      }
+
+      const photo = new File([blob], `photo-${Date.now()}.jpg`, {
+        type: "image/jpeg",
+        lastModified: Date.now(),
+      });
+      setSelectedFiles((current) => [...current, photo]);
+      setFileError("");
+      setOcrError("");
+      setProgress(0);
+      setCameraCapturedCount((count) => count + 1);
+    }, "image/jpeg", 0.92);
+  }
+
+  async function extractText() {
+    if (selectedFiles.length === 0 || isProcessing) return;
+
+    const files = selectedFiles;
+    const batchId = crypto.randomUUID();
+    setIsProcessing(true);
+    setProcessingStatus("Préparation de l’extraction…");
+    setProgress(0);
+    setOcrError("");
+    setNotice("");
+
+    let worker: OcrWorker | null = null;
+    let activeFileIndex = 0;
+    let activePageNumber = 1;
+    let activePageCount = 1;
+    const extractedPages: OcrPage[] = [];
+    const failedFiles: File[] = [];
+    const errors: string[] = [];
+    let workerPromise: Promise<OcrWorker> | null = null;
+
+    async function getOcrWorker() {
+      if (!workerPromise) {
+        workerPromise = (async () => {
+          const { createWorker } = await import("tesseract.js");
+          return createWorker("fra+eng", 1, {
+            logger: ({ status, progress: workerProgress }) => {
+              if (status === "recognizing text") {
+                setProcessingStatus(
+                  `Document ${activeFileIndex + 1}/${files.length} · page ${activePageNumber}/${activePageCount}`,
+                );
+                setProgress(
+                  Math.round(
+                    ((activeFileIndex +
+                      (activePageNumber - 1 + workerProgress) / activePageCount) /
+                      files.length) *
+                      100,
+                  ),
+                );
+              } else if (status.includes("language")) {
+                setProcessingStatus("Chargement des langues…");
+              } else {
+                setProcessingStatus("Chargement du moteur OCR…");
+              }
+            },
+          });
+        })();
+      }
+      worker = await workerPromise;
+      return worker;
+    }
+
+    try {
+      for (const [fileIndex, file] of files.entries()) {
+        activeFileIndex = fileIndex;
+        activePageNumber = 1;
+        activePageCount = 1;
+        let pdfDocument: PDFDocumentProxy | null = null;
+        const filePages: OcrPage[] = [];
+
+        try {
+          if (isDocxFile(file)) {
+            setProcessingStatus(`Lecture du document Word ${fileIndex + 1}/${files.length}…`);
+            const mammoth = await import("mammoth");
+            const { value } = await mammoth.extractRawText({
+              arrayBuffer: await file.arrayBuffer(),
+            });
+            const text = value.trim();
+            if (!text) {
+              throw new DocxReadError("aucun texte lisible dans ce document Word.");
+            }
+            filePages.push({
+              id: `batch-${batchId}-${fileIndex}-1`,
+              filename: file.name,
+              pageNumber: 1,
+              text,
+            });
+            setProgress(Math.round(((fileIndex + 1) / files.length) * 100));
+          } else {
+            worker = await getOcrWorker();
+            if (isPdfFile(file)) {
+              const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+              pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+                "pdfjs-dist/legacy/build/pdf.worker.min.mjs",
+                import.meta.url,
+              ).toString();
+              pdfDocument = await pdfjs.getDocument({
+                data: await file.arrayBuffer(),
+              }).promise;
+              activePageCount = pdfDocument.numPages;
+            }
+
+            for (
+              activePageNumber = 1;
+              activePageNumber <= activePageCount;
+              activePageNumber += 1
+            ) {
+              let source: File | HTMLCanvasElement = file;
+              let canvas: HTMLCanvasElement | null = null;
+              let pdfPage: PDFPageProxy | null = null;
+              try {
+                if (pdfDocument) {
+                  pdfPage = await pdfDocument.getPage(activePageNumber);
+                  const initialViewport = pdfPage.getViewport({ scale: 1 });
+                  const scale = Math.min(2, 1600 / initialViewport.width);
+                  const viewport = pdfPage.getViewport({ scale });
+                  canvas = document.createElement("canvas");
+                  canvas.width = Math.ceil(viewport.width);
+                  canvas.height = Math.ceil(viewport.height);
+                  await pdfPage.render({ canvas, viewport }).promise;
+                  source = canvas;
+                } else {
+                  canvas = await imageToCanvas(file);
+                  source = canvas;
+                }
+
+                const { data } = await worker.recognize(source);
+                filePages.push({
+                  id: `batch-${batchId}-${fileIndex}-${activePageNumber}`,
+                  filename: file.name,
+                  pageNumber: activePageNumber,
+                  text: data.text.trim(),
+                });
+              } finally {
+                pdfPage?.cleanup();
+                if (canvas) {
+                  canvas.width = 0;
+                  canvas.height = 0;
+                }
+              }
+
+              setProgress(
+                Math.round(
+                  ((fileIndex + activePageNumber / activePageCount) / files.length) *
+                    100,
+                ),
+              );
+            }
+          }
+
+          extractedPages.push(...filePages);
+        } catch (error) {
+          console.error(`Document processing failed for ${file.name}`, error);
+          failedFiles.push(file);
+          const errorMessage =
+            error instanceof DocxReadError
+              ? error.message
+              : isDocxFile(file)
+                ? "document Word illisible ou endommagé."
+                : error instanceof ImageReadError
+                  ? "image illisible par ce navigateur."
+                  : "l’extraction a échoué.";
+          errors.push(`${file.name} : ${errorMessage}`);
+        } finally {
+          if (pdfDocument) {
+            try {
+              await pdfDocument.destroy();
+            } catch (error) {
+              console.error(`Could not release PDF ${file.name}`, error);
+              errors.push(`${file.name} : le lecteur PDF n’a pas pu être libéré.`);
+            }
+          }
+        }
+      }
+
+      setSelectedFiles(failedFiles);
+      setProgress(100);
+      if (extractedPages.length === 0) {
+        setOcrError(errors.join(" ") || "Aucune page n’a pu être extraite.");
+        setProcessingStatus("Aucune page n’a pu être extraite.");
+      } else {
+        setProcessingStatus(
+          `${extractedPages.length} page${extractedPages.length > 1 ? "s" : ""} prête${extractedPages.length > 1 ? "s" : ""} à corriger.`,
+        );
+      }
+    } catch (error) {
+      console.error("OCR extraction failed", error);
+      setOcrError("Le moteur OCR n’a pas pu démarrer. Vérifiez votre connexion et réessayez.");
+      setProcessingStatus("Extraction interrompue.");
+    } finally {
+      if (worker) {
+        try {
+          await worker.terminate();
+        } catch (error) {
+          console.error("Could not stop the OCR worker", error);
+          errors.push("Le moteur OCR n’a pas pu être arrêté correctement.");
+        }
+      }
+      setIsProcessing(false);
+    }
+
+    if (extractedPages.length > 0) {
+      appendPages(extractedPages);
+      setNotice(errors.join(" "));
+      router.push("/editor");
+    }
+  }
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div className="site-shell landing-shell">
+      <header className="site-header">
+        <div className="header-inner">
+          <BrandLink />
+          {pages.length > 0 && (
+            <Link className="resume-editor-link" href="/editor">
+              Reprendre l’édition <span>{pages.length}</span>
+            </Link>
+          )}
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
+      </header>
+
+      <main className="studio-main">
+        <section className="hero-grid" aria-labelledby="page-title">
+          <div className="hero-copy">
+            <h1 id="page-title">
+              Vos documents,
+              <br />
+              <em>prêts à être édités.</em>
+            </h1>
+            <p className="subtitle">
+              Scrap extrait le texte des photos et PDF, et ouvre aussi vos DOCX dans l’éditeur.
+            </p>
+          </div>
+          <svg
+            className="landing-art"
+            aria-hidden="true"
+            viewBox="0 0 220 160"
+            fill="none"
           >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
+            <path d="m22 34 6-10 6 10 11 2-8 8 2 11-11-5-9 5 2-11-8-8 11-2Z" fill="#F5C94F" stroke="#17243A" strokeWidth="3" strokeLinejoin="round" />
+            <rect x="34" y="33" width="100" height="118" rx="13" fill="#9BC8FF" stroke="#17243A" strokeWidth="4" transform="rotate(-12 34 33)" />
+            <rect x="71" y="18" width="100" height="118" rx="13" fill="#FF8067" stroke="#17243A" strokeWidth="4" transform="rotate(10 71 18)" />
+            <rect x="59" y="23" width="103" height="122" rx="14" fill="#D8F56A" stroke="#17243A" strokeWidth="4" transform="rotate(-2 59 23)" />
+            <path d="M81 57h59M81 71h43" stroke="#17243A" strokeWidth="4" strokeLinecap="round" />
+            <circle cx="101" cy="93" r="3" fill="#17243A" />
+            <circle cx="120" cy="93" r="3" fill="#17243A" />
+            <path d="M101 106c5 7 14 7 19 0" stroke="#17243A" strokeWidth="3.5" strokeLinecap="round" />
+            <path d="m184 103 5-9 5 9 10 2-7 7 1 10-9-5-9 5 2-10-7-7 9-2Z" fill="#DCD4FF" stroke="#17243A" strokeWidth="3" strokeLinejoin="round" />
+          </svg>
+
+          <section className="import-card" aria-labelledby="import-title">
+            <div className="import-card-head">
+              <div>
+                <h2 id="import-title">Déposez vos documents</h2>
+              </div>
+              <span className="stack-illustration" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+            </div>
+            <p className="import-description">
+              Ajoutez plusieurs images, PDF ou DOCX pour les traiter ensemble. Scrap numérise les images et PDF, puis importe le texte Word directement.
+            </p>
+
+            <div
+              className={`drop-zone${isDragging ? " is-dragging" : ""}`}
+              onDragEnter={(event) => {
+                event.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragOver={(event) => event.preventDefault()}
+              onDragLeave={(event) => {
+                event.preventDefault();
+                if (!event.currentTarget.contains(event.relatedTarget as Node)) {
+                  setIsDragging(false);
+                }
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                setIsDragging(false);
+                if (isProcessing) return;
+                selectFiles(event.dataTransfer.files);
+              }}
+            >
+              <input
+                ref={inputRef}
+                className="file-input"
+                type="file"
+                aria-label="Ajouter plusieurs images, PDF ou DOCX"
+                disabled={isProcessing}
+                multiple
+                accept={`image/*,application/pdf,.pdf,${DOCX_MIME_TYPE},.docx`}
+                onChange={(event) => {
+                  selectFiles(event.currentTarget.files);
+                  event.currentTarget.value = "";
+                }}
+              />
+
+              <div className="drop-art" aria-hidden="true">
+                <UploadIcon />
+                <span>+</span>
+              </div>
+              <div className="drop-copy">
+                <strong>Déposez vos fichiers ici</strong>
+                <span>Images, PDF ou DOCX · 20 Mo maximum par fichier</span>
+              </div>
+              <button
+                type="button"
+                className="browse-button"
+                disabled={isProcessing}
+                onClick={() => inputRef.current?.click()}
+              >
+                Parcourir
+              </button>
+            </div>
+
+            <div className="import-tools">
+              <button type="button" className="camera-button" disabled={isProcessing} onClick={openCamera}>
+                <CameraIcon />
+                <span>Prendre une photo</span>
+              </button>
+              {selectedFiles.length > 0 && (
+                <span className="queue-count">
+                  {selectedFiles.length} fichier{selectedFiles.length > 1 ? "s" : ""} prêt{selectedFiles.length > 1 ? "s" : ""}
+                </span>
+              )}
+            </div>
+
+            {selectedFiles.length > 0 && (
+              <ul className="file-queue" aria-label="Fichiers à traiter">
+                {selectedFiles.map((file, index) => (
+                  <li className="file-queue-item" key={`${file.name}-${file.lastModified}-${index}`}>
+                    <span className="file-type-mark" aria-hidden="true">
+                      {isDocxFile(file) ? "DOCX" : isPdfFile(file) ? "PDF" : "IMG"}
+                    </span>
+                    <span className="queued-file-name" title={file.name}>{file.name}</span>
+                    <span className="queued-file-size">{(file.size / (1024 * 1024)).toFixed(1)} Mo</span>
+                    <button
+                      type="button"
+                      className="remove-file"
+                      aria-label={`Retirer ${file.name}`}
+                      disabled={isProcessing}
+                      onClick={() => setSelectedFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))}
+                    >
+                      ×
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {fileError && <p className="file-error" role="alert">{fileError}</p>}
+            {ocrError && <p className="file-error" role="alert">{ocrError}</p>}
+            <button
+              type="button"
+              className="extract-button"
+              onClick={extractText}
+              disabled={selectedFiles.length === 0 || isProcessing}
+            >
+              <span>{isProcessing ? "Numérisation en cours…" : "Commencer la numérisation"}</span>
+            </button>
+
+            {isProcessing && (
+              <div className="processing-progress" role="status" aria-live="polite">
+                <span>{processingStatus}</span>
+                <progress max={100} value={progress} aria-label="Progression de l’extraction" />
+                <span className="progress-value">{progress}%</span>
+              </div>
+            )}
+          </section>
+        </section>
+
       </main>
+
+      {cameraOpen && (
+        <div className="camera-backdrop">
+          <section
+            className="camera-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="camera-title"
+          >
+            <div className="camera-dialog-header">
+              <div>
+                <h2 id="camera-title">Scanner un document</h2>
+              </div>
+              <button
+                type="button"
+                className="camera-close"
+                onClick={closeCamera}
+                aria-label="Fermer l’appareil photo"
+              >
+                ×
+              </button>
+            </div>
+            {cameraStream ? (
+              <video ref={videoRef} className="camera-preview" autoPlay muted playsInline />
+            ) : (
+              <div className="camera-placeholder" aria-live="polite">
+                {cameraError ? "Aperçu indisponible" : "Ouverture de l’appareil photo…"}
+              </div>
+            )}
+            {cameraCapturedCount > 0 && (
+              <p className="camera-scan-count" role="status">
+                {cameraCapturedCount} page{cameraCapturedCount > 1 ? "s" : ""} ajoutée{cameraCapturedCount > 1 ? "s" : ""} à la pile
+              </p>
+            )}
+            {cameraError && (
+              <p className="camera-error" role="alert">{cameraError}</p>
+            )}
+            <div className="camera-actions">
+              <button type="button" className="camera-cancel" onClick={closeCamera}>
+                {cameraCapturedCount > 0 ? "Terminer le scan" : "Annuler"}
+              </button>
+              {cameraError && !cameraStream ? (
+                <button type="button" className="camera-capture" onClick={openCamera}>
+                  Réessayer
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="camera-capture"
+                  onClick={capturePhoto}
+                  disabled={!cameraStream}
+                >
+                  <CameraIcon />
+                  Capturer une page
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }
