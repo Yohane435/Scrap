@@ -350,11 +350,33 @@ export default function Home() {
                 }
 
                 const { data } = await worker.recognize(source);
+                const text = data.text.trim();
+                const words =
+                  data.blocks?.flatMap((block) =>
+                    block.paragraphs.flatMap((paragraph) =>
+                      paragraph.lines.flatMap((line) => line.words),
+                    ),
+                  ) ?? [];
+                const hasConfidentText = words.some((word) => {
+                  const wordText = word.text.trim();
+                  return (
+                    word.confidence >= 40 &&
+                    (/\p{L}[\p{L}\p{N}]|\p{N}[\p{L}\p{N}]/u.test(wordText) ||
+                      (/^[\p{L}\p{N}]$/u.test(wordText) &&
+                        word.confidence >= 80))
+                  );
+                });
+                const recognizedText = hasConfidentText ? text : "";
+                if (!recognizedText) {
+                  errors.push(
+                    `${file.name} (page ${activePageNumber}) : aucun texte détecté.`,
+                  );
+                }
                 filePages.push({
                   id: `batch-${batchId}-${fileIndex}-${activePageNumber}`,
                   filename: file.name,
                   pageNumber: activePageNumber,
-                  text: data.text.trim(),
+                  text: recognizedText,
                 });
               } finally {
                 pdfPage?.cleanup();

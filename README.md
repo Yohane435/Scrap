@@ -12,6 +12,7 @@ npm run dev
 ## Fonctionnement de la reconnaissance de texte (OCR)
 
 - Tesseract.js reconnaît le français et l’anglais dans le navigateur à partir des images et des PDF.
+- Les résultats OCR sans mots suffisamment fiables sont laissés vides et signalés comme « aucun texte détecté ».
 - PDF.js convertit chaque page PDF en image avant la reconnaissance du texte.
 - Les fichiers DOCX sont lus dans le navigateur avec Mammoth : leur texte est importé directement, sans OCR.
 - Les fichiers importés ne sont ni téléversés ni envoyés à un service de traitement.
