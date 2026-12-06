@@ -472,20 +472,40 @@ select:focus-visible {
 
 .file-queue-item {
   min-width: 0;
-  min-height: 47px;
-  display: flex;
+  min-height: 66px;
+  display: grid;
+  grid-template-areas:
+    "preview name size remove"
+    "preview actions actions remove";
+  grid-template-columns: 48px minmax(0, 1fr) auto 28px;
+  grid-template-rows: auto auto;
   align-items: center;
-  gap: 10px;
-  padding: 6px 9px;
+  gap: 4px 8px;
+  padding: 7px 9px;
   border: 1px solid #ececf0;
   border-radius: 11px;
   background: #fff;
 }
 
+.file-preview,
+.file-queue-item > .file-type-mark {
+  grid-area: preview;
+  justify-self: center;
+}
+
+.file-preview {
+  width: 48px;
+  height: 58px;
+  border: 1px solid #e2e2e7;
+  border-radius: 7px;
+  background-color: #f0eff3;
+  background-position: center;
+  background-size: cover;
+}
+
 .file-type-mark {
   width: 30px;
   height: 30px;
-  flex: 0 0 auto;
   display: grid;
   place-items: center;
   border-radius: 8px;
@@ -497,8 +517,8 @@ select:focus-visible {
 }
 
 .queued-file-name {
+  grid-area: name;
   min-width: 0;
-  flex: 1;
   overflow: hidden;
   color: #34384f;
   font-size: 11px;
@@ -508,15 +528,56 @@ select:focus-visible {
 }
 
 .queued-file-size {
+  grid-area: size;
   color: #9294a1;
   font-family: var(--font-jetbrains-mono), monospace;
   font-size: 9px;
 }
 
+.file-queue-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.retake-file,
+.move-file {
+  min-height: 25px;
+  border: 1px solid #dedfe6;
+  border-radius: 7px;
+  background: #fff;
+  color: #50556a;
+  font-size: 10px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.retake-file { padding: 0 8px; }
+
+.move-file {
+  width: 25px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.retake-file:hover:not(:disabled),
+.move-file:hover:not(:disabled) {
+  border-color: var(--coral);
+  background: #fff8f5;
+}
+
+.retake-file:disabled,
+.move-file:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
 .remove-file {
+  grid-area: remove;
   width: 28px;
   height: 28px;
-  flex: 0 0 auto;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -600,9 +661,35 @@ select:focus-visible {
 .workspace-error {
   margin: -35px 0 40px;
   padding: 14px 18px;
-  border: 1px solid #f1c7c1;
+  border: 2px solid var(--coral-deep);
+  border-left-width: 8px;
   border-radius: 12px;
-  background: #fff4f1;
+  background: #fff0ec;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 650;
+  box-shadow: 4px 4px 0 rgb(23 36 58 / 12%);
+}
+
+.autosave-status,
+.autosave-error {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.autosave-status {
+  border: 1px solid #c7dca0;
+  background: #f3f8e9;
+  color: #435b20;
+}
+
+.autosave-error {
+  border: 2px solid var(--coral-deep);
+  background: #fff0ec;
+  color: var(--ink);
 }
 
 .editor-workspace {
@@ -1666,6 +1753,64 @@ select:focus-visible {
   background: #fff2ed;
 }
 
+.landing-shell .scan-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  border: 2px solid var(--coral-deep);
+  border-left-width: 8px;
+  border-radius: 13px;
+  background: #fff0ec;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.55;
+  box-shadow: 4px 4px 0 rgb(23 36 58 / 12%);
+}
+
+.scan-error-content {
+  min-width: 0;
+  flex: 1;
+}
+
+.scan-error-icon {
+  width: 25px;
+  height: 25px;
+  flex: 0 0 25px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--coral-deep);
+  color: white;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.scan-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.scan-error-actions button {
+  min-height: 36px;
+  border: 1px solid var(--ink);
+  border-radius: 9px;
+  padding: 0 11px;
+  background: var(--ink);
+  color: white;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.scan-error-actions button:hover {
+  background: var(--ink-soft);
+}
+
 .editor-route-main {
   width: min(1440px, calc(100% - 56px));
   flex: 1;
@@ -1830,6 +1975,21 @@ select:focus-visible {
 }
 
 .camera-capture { background: var(--lime); }
+
+.camera-finish {
+  min-height: 50px;
+  padding: 0 20px;
+  border: 2px solid var(--ink);
+  background: var(--ink);
+  color: var(--lime);
+  font-size: 13px;
+  box-shadow: 3px 3px 0 var(--coral);
+}
+
+.camera-finish:hover {
+  background: var(--ink-soft);
+  transform: translateY(-2px);
+}
 
 @media (max-width: 760px) {
   .landing-shell .header-inner,

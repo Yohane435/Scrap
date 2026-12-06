@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import type { CSSProperties } from "react";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import BrandLink from "./brand";
 import { useDocumentStore } from "./document-store";
@@ -31,10 +32,17 @@ function isDocxFile(file: File) {
   );
 }
 
+function isImageFile(file: File) {
+  return (
+    file.type.startsWith("image/") ||
+    /\.(jpe?g|png|webp|gif|bmp|tiff?|avif|heic|heif|svg)$/i.test(file.name)
+  );
+}
+
 async function imageToCanvas(file: File) {
   let bitmap: ImageBitmap;
   try {
-    bitmap = await createImageBitmap(file);
+    bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
   } catch {
     throw new ImageReadError();
   }
@@ -50,10 +58,82 @@ async function imageToCanvas(file: File) {
     const context = canvas.getContext("2d");
     if (!context) throw new ImageReadError();
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return canvas;
+
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let minX = canvas.width;
+    let minY = canvas.height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < canvas.height; y += 2) {
+      for (let x = 0; x < canvas.width; x += 2) {
+        const pixel = (y * canvas.width + x) * 4;
+        const luminance =
+          pixels[pixel] * 0.299 +
+          pixels[pixel + 1] * 0.587 +
+          pixels[pixel + 2] * 0.114;
+        if (luminance < 242) {
+          minX = Math.min(minX, x);
+          minY = Math.min(minY, y);
+          maxX = Math.max(maxX, x);
+          maxY = Math.max(maxY, y);
+        }
+      }
+    }
+
+    const margin = Math.round(Math.min(canvas.width, canvas.height) * 0.035);
+    const cropX = maxX < 0 ? 0 : Math.max(0, minX - margin);
+    const cropY = maxY < 0 ? 0 : Math.max(0, minY - margin);
+    const cropRight =
+      maxX < 0 ? canvas.width : Math.min(canvas.width, maxX + margin + 1);
+    const cropBottom =
+      maxY < 0 ? canvas.height : Math.min(canvas.height, maxY + margin + 1);
+    const processed = document.createElement("canvas");
+    processed.width = cropRight - cropX;
+    processed.height = cropBottom - cropY;
+    const processedContext = processed.getContext("2d");
+    if (!processedContext) throw new ImageReadError();
+    processedContext.filter = "grayscale(1) contrast(1.15)";
+    processedContext.drawImage(
+      canvas,
+      cropX,
+      cropY,
+      processed.width,
+      processed.height,
+      0,
+      0,
+      processed.width,
+      processed.height,
+    );
+    canvas.width = 0;
+    canvas.height = 0;
+    return processed;
   } finally {
     bitmap.close();
   }
+}
+
+function QueueThumbnail({ file }: { file: File }) {
+  const [source, setSource] = useState("");
+
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    const timeout = window.setTimeout(() => setSource(url), 0);
+    return () => {
+      window.clearTimeout(timeout);
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+
+  if (!source) return null;
+  const style = { backgroundImage: `url("${source}")` } satisfies CSSProperties;
+  return (
+    <span
+      className="file-preview"
+      role="img"
+      aria-label={`Aperçu de ${file.name}`}
+      style={style}
+    />
+  );
 }
 
 function UploadIcon() {
@@ -76,7 +156,7 @@ function CameraIcon() {
 
 export default function Home() {
   const router = useRouter();
-  const { pages, appendPages, setNotice } = useDocumentStore();
+  const { pages, appendPages, setNotice, isHydrated } = useDocumentStore();
   const inputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -85,6 +165,8 @@ export default function Home() {
   const [cameraError, setCameraError] = useState("");
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [cameraCapturedCount, setCameraCapturedCount] = useState(0);
+  const [cameraReplaceIndex, setCameraReplaceIndex] = useState<number | null>(null);
+  const [cameraLastAction, setCameraLastAction] = useState<"added" | "replaced">("added");
   const cameraRequest = useRef(0);
   const [fileError, setFileError] = useState("");
   const [ocrError, setOcrError] = useState("");
@@ -112,10 +194,7 @@ export default function Home() {
     const rejected: string[] = [];
 
     for (const file of Array.from(files)) {
-      const isImage =
-        file.type.startsWith("image/") ||
-        /\.(jpe?g|png|webp|gif|bmp|tiff?|avif|heic|heif|svg)$/i.test(file.name);
-      if (!isPdfFile(file) && !isDocxFile(file) && !isImage) {
+      if (!isPdfFile(file) && !isDocxFile(file) && !isImageFile(file)) {
         rejected.push(`${file.name} : format non pris en charge.`);
         continue;
       }
@@ -149,11 +228,13 @@ export default function Home() {
     setProgress(0);
   }
 
-  async function openCamera() {
+  async function openCamera(replaceIndex: number | null = null) {
     const requestId = ++cameraRequest.current;
     setCameraOpen(true);
     setCameraError("");
     setCameraCapturedCount(0);
+    setCameraReplaceIndex(replaceIndex);
+    setCameraLastAction("added");
 
     if (!navigator.mediaDevices?.getUserMedia) {
       setCameraError("L’accès à l’appareil photo n’est pas disponible dans ce navigateur.");
@@ -191,6 +272,7 @@ export default function Home() {
     setCameraOpen(false);
     setCameraError("");
     setCameraCapturedCount(0);
+    setCameraReplaceIndex(null);
   }
 
   function capturePhoto() {
@@ -226,7 +308,17 @@ export default function Home() {
         type: "image/jpeg",
         lastModified: Date.now(),
       });
-      setSelectedFiles((current) => [...current, photo]);
+      const replaceIndex = cameraReplaceIndex;
+      setSelectedFiles((current) => {
+        if (replaceIndex !== null && current[replaceIndex]) {
+          const next = [...current];
+          next[replaceIndex] = photo;
+          return next;
+        }
+        return [...current, photo];
+      });
+      setCameraLastAction(replaceIndex === null ? "added" : "replaced");
+      setCameraReplaceIndex(null);
       setFileError("");
       setOcrError("");
       setProgress(0);
@@ -234,8 +326,18 @@ export default function Home() {
     }, "image/jpeg", 0.92);
   }
 
+  function moveSelectedFile(index: number, direction: -1 | 1) {
+    setSelectedFiles((current) => {
+      const target = index + direction;
+      if (target < 0 || target >= current.length) return current;
+      const next = [...current];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  }
+
   async function extractText() {
-    if (selectedFiles.length === 0 || isProcessing) return;
+    if (!isHydrated || selectedFiles.length === 0 || isProcessing) return;
 
     const files = selectedFiles;
     const batchId = crypto.randomUUID();
@@ -252,6 +354,7 @@ export default function Home() {
     const extractedPages: OcrPage[] = [];
     const failedFiles: File[] = [];
     const errors: string[] = [];
+    let noTextDetected = false;
     let workerPromise: Promise<OcrWorker> | null = null;
 
     async function getOcrWorker() {
@@ -312,8 +415,8 @@ export default function Home() {
             });
             setProgress(Math.round(((fileIndex + 1) / files.length) * 100));
           } else {
-            worker = await getOcrWorker();
             if (isPdfFile(file)) {
+              setProcessingStatus(`Lecture du PDF ${fileIndex + 1}/${files.length}…`);
               const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
               pdfjs.GlobalWorkerOptions.workerSrc = new URL(
                 "pdfjs-dist/legacy/build/pdf.worker.min.mjs",
@@ -336,48 +439,75 @@ export default function Home() {
               try {
                 if (pdfDocument) {
                   pdfPage = await pdfDocument.getPage(activePageNumber);
-                  const initialViewport = pdfPage.getViewport({ scale: 1 });
-                  const scale = Math.min(2, 1600 / initialViewport.width);
-                  const viewport = pdfPage.getViewport({ scale });
-                  canvas = document.createElement("canvas");
-                  canvas.width = Math.ceil(viewport.width);
-                  canvas.height = Math.ceil(viewport.height);
-                  await pdfPage.render({ canvas, viewport }).promise;
-                  source = canvas;
-                } else {
-                  canvas = await imageToCanvas(file);
-                  source = canvas;
                 }
 
-                const { data } = await worker.recognize(source);
-                const text = data.text.trim();
-                const words =
-                  data.blocks?.flatMap((block) =>
-                    block.paragraphs.flatMap((paragraph) =>
-                      paragraph.lines.flatMap((line) => line.words),
-                    ),
-                  ) ?? [];
-                const hasConfidentText = words.some((word) => {
-                  const wordText = word.text.trim();
-                  return (
-                    word.confidence >= 40 &&
-                    (/\p{L}[\p{L}\p{N}]|\p{N}[\p{L}\p{N}]/u.test(wordText) ||
-                      (/^[\p{L}\p{N}]$/u.test(wordText) &&
-                        word.confidence >= 80))
-                  );
-                });
-                const recognizedText = hasConfidentText ? text : "";
-                if (!recognizedText) {
-                  errors.push(
-                    `${file.name} (page ${activePageNumber}) : aucun texte détecté.`,
-                  );
+                let recognizedText = "";
+                if (pdfPage) {
+                  const textContent = await pdfPage.getTextContent();
+                  recognizedText = textContent.items
+                    .map((item) => {
+                      if (!("str" in item)) return "";
+                      return `${item.str}${item.hasEOL ? "\n" : " "}`;
+                    })
+                    .join("")
+                    .replace(/[ \t]+\n/g, "\n")
+                    .replace(/ {2,}/g, " ")
+                    .trim();
                 }
-                filePages.push({
-                  id: `batch-${batchId}-${fileIndex}-${activePageNumber}`,
-                  filename: file.name,
-                  pageNumber: activePageNumber,
-                  text: recognizedText,
-                });
+
+                if (!recognizedText) {
+                  if (pdfPage) {
+                    const initialViewport = pdfPage.getViewport({ scale: 1 });
+                    const scale = Math.min(2, 1600 / initialViewport.width);
+                    const viewport = pdfPage.getViewport({ scale });
+                    canvas = document.createElement("canvas");
+                    canvas.width = Math.ceil(viewport.width);
+                    canvas.height = Math.ceil(viewport.height);
+                    await pdfPage.render({ canvas, viewport }).promise;
+                    source = canvas;
+                  } else {
+                    canvas = await imageToCanvas(file);
+                    source = canvas;
+                  }
+
+                  const ocrWorker = await getOcrWorker();
+                  const { data } = await ocrWorker.recognize(
+                    source,
+                    {},
+                    { blocks: true },
+                  );
+                  const text = data.text.trim();
+                  const words =
+                    data.blocks?.flatMap((block) =>
+                      block.paragraphs.flatMap((paragraph) =>
+                        paragraph.lines.flatMap((line) => line.words),
+                      ),
+                    ) ?? [];
+                  const hasConfidentText = words.some((word) => {
+                    const wordText = word.text.trim();
+                    return (
+                      word.confidence >= 40 &&
+                      (/\p{L}[\p{L}\p{N}]|\p{N}[\p{L}\p{N}]/u.test(wordText) ||
+                        (/^[\p{L}\p{N}]$/u.test(wordText) &&
+                          word.confidence >= 80))
+                    );
+                  });
+                  recognizedText = hasConfidentText ? text : "";
+                }
+
+                if (!recognizedText) {
+                  noTextDetected = true;
+                  errors.push(
+                    `Aucun texte détecté dans ${file.name} (page ${activePageNumber}).`,
+                  );
+                } else {
+                  filePages.push({
+                    id: `batch-${batchId}-${fileIndex}-${activePageNumber}`,
+                    filename: file.name,
+                    pageNumber: activePageNumber,
+                    text: recognizedText,
+                  });
+                }
               } finally {
                 pdfPage?.cleanup();
                 if (canvas) {
@@ -420,9 +550,14 @@ export default function Home() {
         }
       }
 
-      setSelectedFiles(failedFiles);
+      setSelectedFiles(noTextDetected ? files : failedFiles);
       setProgress(100);
-      if (extractedPages.length === 0) {
+      if (noTextDetected) {
+        setOcrError(
+          `${errors.join(" ")} Reprenez la photo ou sélectionnez une autre image contenant du texte, puis relancez la numérisation.`,
+        );
+        setProcessingStatus("Aucun texte détecté. Reprenez la photo ou choisissez une autre image.");
+      } else if (extractedPages.length === 0) {
         setOcrError(errors.join(" ") || "Aucune page n’a pu être extraite.");
         setProcessingStatus("Aucune page n’a pu être extraite.");
       } else {
@@ -446,7 +581,7 @@ export default function Home() {
       setIsProcessing(false);
     }
 
-    if (extractedPages.length > 0) {
+    if (extractedPages.length > 0 && !noTextDetected) {
       appendPages(extractedPages);
       setNotice(errors.join(" "));
       router.push("/editor");
@@ -507,7 +642,7 @@ export default function Home() {
               </span>
             </div>
             <p className="import-description">
-              Ajoutez plusieurs images, PDF ou DOCX pour les traiter ensemble. Scrap numérise les images et PDF, puis importe le texte Word directement.
+              Ajoutez plusieurs images, PDF ou DOCX pour les traiter ensemble. Scrap numérise les images et PDF, importe le texte Word, et optimise les photos avant l’OCR.
             </p>
 
             <div
@@ -535,7 +670,7 @@ export default function Home() {
                 className="file-input"
                 type="file"
                 aria-label="Ajouter plusieurs images, PDF ou DOCX"
-                disabled={isProcessing}
+                disabled={isProcessing || !isHydrated}
                 multiple
                 accept={`image/*,application/pdf,.pdf,${DOCX_MIME_TYPE},.docx`}
                 onChange={(event) => {
@@ -555,7 +690,7 @@ export default function Home() {
               <button
                 type="button"
                 className="browse-button"
-                disabled={isProcessing}
+                disabled={isProcessing || !isHydrated}
                 onClick={() => inputRef.current?.click()}
               >
                 Parcourir
@@ -563,7 +698,12 @@ export default function Home() {
             </div>
 
             <div className="import-tools">
-              <button type="button" className="camera-button" disabled={isProcessing} onClick={openCamera}>
+              <button
+                type="button"
+                className="camera-button"
+                disabled={isProcessing || !isHydrated}
+                onClick={() => openCamera()}
+              >
                 <CameraIcon />
                 <span>Prendre une photo</span>
               </button>
@@ -578,17 +718,60 @@ export default function Home() {
               <ul className="file-queue" aria-label="Fichiers à traiter">
                 {selectedFiles.map((file, index) => (
                   <li className="file-queue-item" key={`${file.name}-${file.lastModified}-${index}`}>
-                    <span className="file-type-mark" aria-hidden="true">
-                      {isDocxFile(file) ? "DOCX" : isPdfFile(file) ? "PDF" : "IMG"}
-                    </span>
+                    {isImageFile(file) ? (
+                      <QueueThumbnail file={file} />
+                    ) : (
+                      <span className="file-type-mark" aria-hidden="true">
+                        {isDocxFile(file) ? "DOCX" : "PDF"}
+                      </span>
+                    )}
                     <span className="queued-file-name" title={file.name}>{file.name}</span>
                     <span className="queued-file-size">{(file.size / (1024 * 1024)).toFixed(1)} Mo</span>
+                    <div className="file-queue-actions">
+                      {isImageFile(file) && (
+                        <button
+                          type="button"
+                          className="retake-file"
+                          aria-label={`Reprendre ${file.name} avec l’appareil photo`}
+                          disabled={isProcessing}
+                          onClick={() => openCamera(index)}
+                        >
+                          Reprendre
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="move-file"
+                        aria-label={`Déplacer ${file.name} vers le haut`}
+                        title="Déplacer vers le haut"
+                        disabled={isProcessing || index === 0}
+                        onClick={() => moveSelectedFile(index, -1)}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="move-file"
+                        aria-label={`Déplacer ${file.name} vers le bas`}
+                        title="Déplacer vers le bas"
+                        disabled={isProcessing || index === selectedFiles.length - 1}
+                        onClick={() => moveSelectedFile(index, 1)}
+                      >
+                        ↓
+                      </button>
+                    </div>
                     <button
                       type="button"
                       className="remove-file"
                       aria-label={`Retirer ${file.name}`}
                       disabled={isProcessing}
-                      onClick={() => setSelectedFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))}
+                      onClick={() => {
+                        setSelectedFiles((current) =>
+                          current.filter((_, fileIndex) => fileIndex !== index),
+                        );
+                        setOcrError("");
+                        setFileError("");
+                      }}
                     >
                       ×
                     </button>
@@ -598,12 +781,30 @@ export default function Home() {
             )}
 
             {fileError && <p className="file-error" role="alert">{fileError}</p>}
-            {ocrError && <p className="file-error" role="alert">{ocrError}</p>}
+            {ocrError && (
+              <div className="file-error scan-error" role="alert">
+                <span className="scan-error-icon" aria-hidden="true">!</span>
+                <div className="scan-error-content">
+                  <span>{ocrError}</span>
+                  <div className="scan-error-actions">
+                    <button
+                      type="button"
+                      onClick={() => inputRef.current?.click()}
+                    >
+                      Choisir un autre fichier
+                    </button>
+                    <button type="button" onClick={() => openCamera()}>
+                      Prendre une nouvelle photo
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
             <button
               type="button"
               className="extract-button"
               onClick={extractText}
-              disabled={selectedFiles.length === 0 || isProcessing}
+              disabled={!isHydrated || selectedFiles.length === 0 || isProcessing}
             >
               <span>{isProcessing ? "Numérisation en cours…" : "Commencer la numérisation"}</span>
             </button>
@@ -630,7 +831,9 @@ export default function Home() {
           >
             <div className="camera-dialog-header">
               <div>
-                <h2 id="camera-title">Scanner un document</h2>
+                <h2 id="camera-title">
+                  {cameraReplaceIndex === null ? "Scanner un document" : "Reprendre une photo"}
+                </h2>
               </div>
               <button
                 type="button"
@@ -650,18 +853,28 @@ export default function Home() {
             )}
             {cameraCapturedCount > 0 && (
               <p className="camera-scan-count" role="status">
-                {cameraCapturedCount} page{cameraCapturedCount > 1 ? "s" : ""} ajoutée{cameraCapturedCount > 1 ? "s" : ""} à la pile
+                {cameraLastAction === "replaced"
+                  ? "Photo remplacée dans la pile."
+                  : `${cameraCapturedCount} page${cameraCapturedCount > 1 ? "s" : ""} ajoutée${cameraCapturedCount > 1 ? "s" : ""} à la pile.`}
               </p>
             )}
             {cameraError && (
               <p className="camera-error" role="alert">{cameraError}</p>
             )}
             <div className="camera-actions">
-              <button type="button" className="camera-cancel" onClick={closeCamera}>
+              <button
+                type="button"
+                className={`camera-cancel${cameraCapturedCount > 0 ? " camera-finish" : ""}`}
+                onClick={closeCamera}
+              >
                 {cameraCapturedCount > 0 ? "Terminer le scan" : "Annuler"}
               </button>
               {cameraError && !cameraStream ? (
-                <button type="button" className="camera-capture" onClick={openCamera}>
+                <button
+                  type="button"
+                  className="camera-capture"
+                  onClick={() => openCamera(cameraReplaceIndex)}
+                >
                   Réessayer
                 </button>
               ) : (
@@ -672,7 +885,7 @@ export default function Home() {
                   disabled={!cameraStream}
                 >
                   <CameraIcon />
-                  Capturer une page
+                  {cameraReplaceIndex === null ? "Capturer une page" : "Remplacer la photo"}
                 </button>
               )}
             </div>

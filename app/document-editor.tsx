@@ -88,11 +88,11 @@ function EditorSheet({
   active: boolean;
   onReady: (pageId: string, index: number, editor: Editor | null) => void;
   onActivate: (pageId: string, index: number, editor: Editor) => void;
-  onChange: (index: number, editor: Editor) => void;
+  onChange: (pageId: string, index: number, editor: Editor) => void;
 }) {
   const editor = useEditor({
     extensions: editorExtensions,
-    content: textToContent(page.text),
+    content: page.content ?? textToContent(page.text),
     immediatelyRender: false,
     editorProps: {
       attributes: {
@@ -101,7 +101,8 @@ function EditorSheet({
       },
     },
     onFocus: ({ editor: currentEditor }) => onActivate(page.id, index, currentEditor),
-    onUpdate: ({ editor: currentEditor }) => onChange(index, currentEditor),
+    onUpdate: ({ editor: currentEditor }) =>
+      onChange(page.id, index, currentEditor),
   });
 
   useEffect(() => {
@@ -144,10 +145,12 @@ export default function DocumentEditor({
   pages,
   onAddPages,
   onDeletePage,
+  onUpdatePage,
 }: {
   pages: OcrPage[];
   onAddPages: () => void;
   onDeletePage: (pageId: string) => void;
+  onUpdatePage: (pageId: string, content: JSONContent, text: string) => void;
 }) {
   const editorRefs = useRef(new Map<string, Editor>());
   const activePageId = useRef<string | null>(null);
@@ -198,13 +201,18 @@ export default function DocumentEditor({
   );
 
   const handleChange = useCallback(
-    (index: number, editor: Editor) => {
+    (pageId: string, index: number, editor: Editor) => {
       setHasUnexportedChanges(true);
       setExportStatus("");
       setCopySucceeded(false);
+      onUpdatePage(
+        pageId,
+        editor.getJSON(),
+        editor.getText({ blockSeparator: "\n\n" }),
+      );
       if (index === activeIndex) setStats(editor);
     },
-    [activeIndex, setStats],
+    [activeIndex, onUpdatePage, setStats],
   );
 
   function handleDeletePage(pageId: string) {
@@ -259,7 +267,11 @@ export default function DocumentEditor({
 
   function getPageJson(index: number) {
     const page = pages[index];
-    return editorRefs.current.get(page.id)?.getJSON() ?? textToContent(page.text);
+    return (
+      editorRefs.current.get(page.id)?.getJSON() ??
+      page.content ??
+      textToContent(page.text)
+    );
   }
 
   function getPageText(index: number) {

@@ -13,9 +13,17 @@ const DocumentEditor = dynamic(() => import("../document-editor"), {
 
 export default function EditorPage() {
   const router = useRouter();
-  const { pages, notice, setNotice, removePage } = useDocumentStore();
+  const {
+    pages,
+    notice,
+    setNotice,
+    removePage,
+    updatePage,
+    isHydrated,
+    persistenceError,
+  } = useDocumentStore();
 
-  if (pages.length === 0) {
+  if (!isHydrated || pages.length === 0) {
     return (
       <div className="site-shell editor-route">
         <header className="site-header">
@@ -24,11 +32,20 @@ export default function EditorPage() {
           </div>
         </header>
         <main className="empty-editor">
-          <h1>Aucun document ouvert</h1>
-          <p>Ajoutez des photos, un PDF ou un DOCX pour commencer à éditer.</p>
-          <Link className="empty-editor-link" href="/">
-            Importer des documents
-          </Link>
+          <h1>{isHydrated ? "Aucun document ouvert" : "Récupération du document…"}</h1>
+          <p>
+            {isHydrated
+              ? "Ajoutez des photos, un PDF ou un DOCX pour commencer à éditer."
+              : "Chargement de votre document sauvegardé sur cet appareil."}
+          </p>
+          {persistenceError && (
+            <p className="autosave-error" role="alert">{persistenceError}</p>
+          )}
+          {isHydrated && (
+            <Link className="empty-editor-link" href="/">
+              Importer des documents
+            </Link>
+          )}
         </main>
       </div>
     );
@@ -54,9 +71,17 @@ export default function EditorPage() {
             {notice}
           </p>
         )}
+        {persistenceError ? (
+          <p className="autosave-error" role="alert">{persistenceError}</p>
+        ) : (
+          <p className="autosave-status" role="status">
+            Votre document est sauvegardé automatiquement sur cet appareil.
+          </p>
+        )}
         <DocumentEditor
           pages={pages}
           onDeletePage={removePage}
+          onUpdatePage={updatePage}
           onAddPages={() => {
             setNotice("");
             router.push("/");
