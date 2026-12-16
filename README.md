@@ -26,6 +26,7 @@ Ce guide présente l’application et ses choix techniques pour permettre à que
 - Navigation entre les feuilles, suppression d’une feuille, compteurs de mots et de caractères.
 - Copie dans le presse-papiers et export en TXT, PDF ou DOCX.
 - Sauvegarde automatique du document dans le stockage local du navigateur.
+- Installation sur l’écran d’accueil et ouverture en mode application ; les pages déjà visitées et leurs ressources statiques sont mises en cache pour une consultation hors ligne.
 
 ## Démarrer en local
 
@@ -105,6 +106,10 @@ Extraction DOCX / texte PDF / OCR       Sauvegarde locale automatique
 | Fichier | Responsabilité |
 | --- | --- |
 | `app/layout.tsx` | Layout racine, métadonnées, polices et fournisseur global du document. |
+| `app/manifest.ts` | Manifeste d’installation de la PWA. |
+| `app/pwa-registration.tsx` | Enregistrement progressif du service worker. |
+| `public/sw.js` | Mise en cache des pages visitées, des ressources statiques et de l’app shell. |
+| `public/icons/` | Icônes de l’application aux tailles requises par le manifeste. |
 | `app/page.tsx` | Page d’accueil : sélection et validation des fichiers, appareil photo, prétraitement des images, extraction PDF/DOCX/OCR, progression et navigation vers l’éditeur. |
 | `app/editor/page.tsx` | Route `/editor` : récupération de l’état, affichage des messages et chargement côté client de l’éditeur. |
 | `app/document-editor.tsx` | Éditeurs TipTap par feuille, barre d’outils, navigation, compteurs, copie et export TXT/PDF/DOCX. |
@@ -175,6 +180,14 @@ npm run build
 ```
 
 Pour les changements qui touchent l’import ou l’édition, faites aussi un contrôle manuel dans le navigateur : import d’une image lisible, d’un PDF texte, d’un PDF numérisé et d’un DOCX ; correction et navigation entre feuilles ; rechargement pour vérifier la sauvegarde ; export des formats concernés. Pour l’appareil photo, vérifiez les permissions dans un navigateur et un contexte compatibles.
+
+### Installation et utilisation hors ligne
+
+En production, servez Scrap en HTTPS, puis utilisez le bouton « Télécharger Scrap » ou la commande d’installation du navigateur (ou « Ajouter à l’écran d’accueil » sur iOS). Le manifeste et le service worker permettent l’installation et la réouverture des pages mises en cache. Au premier lancement d’une numérisation, le navigateur demande l’autorisation de notification si elle n’a pas encore été définie. Une notification est envoyée si le traitement se termine en arrière-plan; appuyer dessus ouvre l’éditeur. Comme l’OCR est exécuté sur l’appareil, ces notifications locales ne nécessitent ni serveur push ni clés VAPID.
+
+L’extraction OCR a besoin d’Internet lors du premier chargement du moteur et des données de langue Tesseract.js. Hors ligne, la modification et l’export des documents déjà ouverts restent disponibles, mais les ressources nécessaires à un premier OCR doivent avoir été téléchargées auparavant.
+
+Les variables `NEXT_PUBLIC_VAPID_PUBLIC_KEY` et `VAPID_PRIVATE_KEY` sont réservées à une future intégration Web Push et sont listées dans `.env.example`. Elles ne sont pas lues par l’application actuelle : les renseigner dans Vercel n’active pas de notifications push serveur. Les notifications de fin de numérisation sont locales au navigateur.
 
 ### Repères pour modifier le code
 

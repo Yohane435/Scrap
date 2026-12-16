@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import BrandLink from "../brand";
 import { useDocumentStore } from "../document-store";
+import { PwaInstallButton } from "../pwa-install-button";
 
 const DocumentEditor = dynamic(() => import("../document-editor"), {
   ssr: false,
@@ -29,6 +30,7 @@ export default function EditorPage() {
         <header className="site-header">
           <div className="header-inner">
             <BrandLink />
+            <PwaInstallButton />
           </div>
         </header>
         <main className="empty-editor">
@@ -56,13 +58,16 @@ export default function EditorPage() {
       <header className="site-header">
         <div className="header-inner">
           <BrandLink />
-          <Link
-            className="resume-editor-link"
-            href="/"
-            onClick={() => setNotice("")}
-          >
-            Ajouter des pages
-          </Link>
+          <div className="header-actions">
+            <PwaInstallButton />
+            <Link
+              className="resume-editor-link"
+              href="/"
+              onClick={() => setNotice("")}
+            >
+              Ajouter des pages
+            </Link>
+          </div>
         </div>
       </header>
       <main className="editor-route-main">

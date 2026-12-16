@@ -7,6 +7,7 @@ import type { CSSProperties } from "react";
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import BrandLink from "./brand";
 import { useDocumentStore } from "./document-store";
+import { PwaInstallButton } from "./pwa-install-button";
 import type { OcrPage } from "./document-store";
 
 type OcrWorker = Awaited<ReturnType<typeof import("tesseract.js").createWorker>>;
@@ -37,6 +38,30 @@ function isImageFile(file: File) {
     file.type.startsWith("image/") ||
     /\.(jpe?g|png|webp|gif|bmp|tiff?|avif|heic|heif|svg)$/i.test(file.name)
   );
+}
+
+async function showScanCompleteNotification(body: string) {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+    return;
+  }
+
+  try {
+    const options: NotificationOptions = {
+      body,
+      icon: "/icons/scrap-192.png",
+      tag: "scrap-scan-complete",
+      data: { url: "/editor" },
+    };
+
+    if ("serviceWorker" in navigator) {
+      const registration = await navigator.serviceWorker.ready;
+      await registration.showNotification("Numérisation terminée", options);
+    } else {
+      new Notification("Numérisation terminée", options);
+    }
+  } catch (error) {
+    console.error("Could not show the scan completion notification", error);
+  }
 }
 
 async function imageToCanvas(file: File) {
@@ -339,6 +364,14 @@ export default function Home() {
   async function extractText() {
     if (!isHydrated || selectedFiles.length === 0 || isProcessing) return;
 
+    if (typeof Notification !== "undefined" && Notification.permission === "default") {
+      try {
+        await Notification.requestPermission();
+      } catch (error) {
+        console.error("Could not request notification permission", error);
+      }
+    }
+
     const files = selectedFiles;
     const batchId = crypto.randomUUID();
     setIsProcessing(true);
@@ -581,6 +614,15 @@ export default function Home() {
       setIsProcessing(false);
     }
 
+    if (document.visibilityState === "hidden") {
+      const notificationBody = noTextDetected
+        ? "Aucun texte détecté. Reprenez la photo ou choisissez un autre fichier."
+        : extractedPages.length > 0
+          ? `${extractedPages.length} page${extractedPages.length > 1 ? "s" : ""} prête${extractedPages.length > 1 ? "s" : ""} à corriger.${errors.length > 0 ? " Certains fichiers n’ont pas pu être lus." : ""}`
+          : "La numérisation est terminée, mais aucune page n’a pu être extraite.";
+      await showScanCompleteNotification(notificationBody);
+    }
+
     if (extractedPages.length > 0 && !noTextDetected) {
       appendPages(extractedPages);
       setNotice(errors.join(" "));
@@ -593,11 +635,15 @@ export default function Home() {
       <header className="site-header">
         <div className="header-inner">
           <BrandLink />
-          {pages.length > 0 && (
-            <Link className="resume-editor-link" href="/editor">
-              Reprendre l’édition <span>{pages.length}</span>
-            </Link>
-          )}
+          <div className="header-actions">
+            <PwaInstallButton />
+            {pages.length > 0 && (
+              <Link className="resume-editor-link" href="/editor">
+                Reprendre l’édition{" "}
+                <span className="resume-editor-count">{pages.length}</span>
+              </Link>
+            )}
+          </div>
         </div>
       </header>
 
@@ -808,6 +854,9 @@ export default function Home() {
             >
               <span>{isProcessing ? "Numérisation en cours…" : "Commencer la numérisation"}</span>
             </button>
+            <p className="notification-hint">
+              Le navigateur peut demander l’autorisation de vous avertir si vous quittez cet onglet.
+            </p>
 
             {isProcessing && (
               <div className="processing-progress" role="status" aria-live="polite">

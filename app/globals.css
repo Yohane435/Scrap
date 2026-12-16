@@ -613,6 +613,14 @@ select:focus-visible {
 .extract-button:hover:not(:disabled) { background: var(--ink-soft); transform: translateY(-1px); }
 .extract-button:disabled { cursor: not-allowed; opacity: 0.48; box-shadow: none; }
 
+.notification-hint {
+  margin: 10px 0 0;
+  color: #777b89;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
+}
+
 .supported-formats {
   margin: 13px 0 0;
   color: #a0a1aa;
@@ -1512,7 +1520,7 @@ select:focus-visible {
   box-shadow: 5px 5px 0 var(--ink);
 }
 
-.resume-editor-link span {
+.resume-editor-link .resume-editor-count {
   min-width: 23px;
   height: 23px;
   display: grid;
@@ -1521,6 +1529,41 @@ select:focus-visible {
   background: var(--ink);
   color: white;
   font-size: 10px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.pwa-install-control {
+  position: relative;
+}
+
+.pwa-install-button {
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pwa-install-button .install-short-label { display: none; }
+
+.pwa-install-help {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 10px);
+  right: 0;
+  width: min(280px, calc(100vw - 32px));
+  margin: 0;
+  border: 1px solid var(--ink);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: white;
+  box-shadow: 3px 3px 0 var(--ink);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .landing-shell .studio-main {
@@ -2039,6 +2082,12 @@ select:focus-visible {
   .editor-route-main {
     width: min(100% - 28px, 420px);
   }
+
+  .header-actions { gap: 7px; }
+  .header-actions .resume-editor-link { padding: 0 9px; font-size: 10px; }
+  .pwa-install-button { padding: 0 9px; font-size: 10px; }
+  .pwa-install-button .install-full-label { display: none; }
+  .pwa-install-button .install-short-label { display: inline; }
 
   .landing-shell .studio-main { width: min(100% - 28px, 420px); }
   .landing-shell .hero-copy h1 { font-size: clamp(42px, 11vw, 54px); }
